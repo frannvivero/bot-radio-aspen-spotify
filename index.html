@@ -14,9 +14,8 @@ button:disabled{opacity:.4}
 code{word-break:break-all}
 li{margin:4px 0}
 [hidden]{display:none!important}
-#logo{display:block;width:220px;max-width:60%;margin:8px auto}
-h1{text-align:center;font-size:1.3rem}
-.note{text-align:center;font-size:.8rem;color:#aaa}
+#logo{display:block;width:110px;margin:0 auto}
+.note{margin:6px 0 10px;text-align:center;font-size:.8rem;color:#aaa}
 .note a{color:#f77}
 #player{display:flex;align-items:center;gap:20px;background:#bd1622;border-radius:24px;padding:12px 18px;min-height:68px}
 #play{position:relative;flex:none;width:70px;height:70px;margin:0;padding:0;border-radius:12px;background:#0003 center/cover;color:#fff;font-size:28px;text-shadow:0 0 6px #000}
@@ -24,21 +23,30 @@ h1{text-align:center;font-size:1.3rem}
 .pick{display:flex;gap:12px;align-items:center}
 .pick select{flex:1;min-width:0}
 #cover{width:72px;height:72px;border-radius:8px;object-fit:cover}
+#icon{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;background:#000b;font-size:20px;text-shadow:none}
+h2{font-size:1.2rem;margin-top:0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.row button{margin:0}
+label.row{flex-wrap:nowrap}
+.song{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid #333}
+.song label{display:flex;flex:1;min-width:0;align-items:center;gap:10px;overflow-wrap:anywhere}
+.song img,.song .ph{width:40px;height:40px;flex:none;border-radius:6px;background:#111}
+.song button{flex:none;width:36px;height:36px;margin:0;padding:0}
+@media (max-width:420px){body{padding:10px}section{padding:12px}#player{gap:12px;padding:10px}#now{font-size:1rem}}
 </style>
 </head>
 <body>
 <img id="logo" src="https://www.fmaspen.com/img/logo-aspen.png" alt="Aspen 102.3" onerror="this.hidden=true">
-<h1>Aspen 102.3 → Spotify</h1>
-<p class="note">Proyecto no oficial, hecho por un oyente. <a href="https://www.fmaspen.com/" target="_blank" rel="noopener">Sitio oficial de Aspen</a></p>
+<p class="note">Aspen → Spotify. Proyecto no oficial, hecho por un oyente. <a href="https://www.fmaspen.com/" target="_blank" rel="noopener">Sitio oficial de Aspen</a></p>
 
 <div id="player">
-  <button id="play" aria-label="Reproducir">▶</button>
+  <button id="play" aria-label="Reproducir"><span id="icon">▶</span></button>
   <span id="now">Radio en vivo</span>
 </div>
 <audio id="audio" preload="none"></audio>
 
 <section id="setup">
-  <h2>1. Conectá tu cuenta (necesitás Premium)</h2>
+  <h2>Conectá tu cuenta (necesitás Premium)</h2>
   <ol>
     <li>Entrá a <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener" style="color:#f77">developer.spotify.com/dashboard</a> y creá una app con "Web API".</li>
     <li>En "Redirect URIs" pegá exactamente: <code id="redir"></code></li>
@@ -49,12 +57,18 @@ h1{text-align:center;font-size:1.3rem}
 </section>
 
 <section id="app" hidden>
-  <h2>2. Elegí playlist y horario</h2>
+  <h2>Elegí playlist y horario</h2>
   <div class="pick">
     <img id="cover" alt="Portada de la playlist" hidden>
     <select id="playlist" aria-label="Playlist"></select>
   </div>
   <input type="text" id="newName" placeholder="O escribí un nombre para crear una nueva">
+  <label class="row"><input type="checkbox" id="split"> Una playlist por programa (se crean solas)</label>
+  <div class="row">Desde ahora:
+    <button data-hours="1">1 hora</button><button data-hours="2">2 horas</button><button data-hours="0">Hasta que lo pare</button>
+  </div>
+  <p>O por horario:</p>
+  <div class="row" id="days">Repetir:</div>
   <p>De <input type="time" id="from"> a <input type="time" id="to"> (hora de tu dispositivo)</p>
   <button id="start">Empezar</button>
   <button id="stop" disabled>Parar</button>
@@ -67,7 +81,8 @@ h1{text-align:center;font-size:1.3rem}
 
 <section>
   <h2>Temas recientes</h2>
-  <button id="addSel">Agregar marcados a la playlist</button>
+  <input type="text" id="filter" placeholder="Buscar artista o canción" aria-label="Buscar">
+  <div class="row"><button id="markAll">Marcar todos</button><button id="addSel">Agregar marcados</button></div>
   <div id="recent">Cargando...</div>
 </section>
 
@@ -106,6 +121,11 @@ async function token(params) {
     method: 'POST', body: new URLSearchParams({ client_id: store.get('cid'), ...params })
   });
   const d = await r.json();
+  if (d.error === 'invalid_grant' && params.grant_type === 'refresh_token') {
+    ['access','refresh','expires'].forEach(store.del);
+    $('setup').hidden = false; $('app').hidden = true;
+    throw new Error('Tu conexión con Spotify venció. Volvé a conectarla.');
+  }
   if (!r.ok) throw new Error(d.error_description || d.error);
   store.set('access', d.access_token);
   store.set('expires', Date.now() + (d.expires_in - 60) * 1000);
@@ -159,11 +179,22 @@ async function searchTrack(song) {
   return null;
 }
 
-const findTrack = async song => (await searchTrack(song))?.uri || null;
+/* Guarda las búsquedas para no repetirlas */
+const found = JSON.parse(store.get('found') || '{}');
+const nameOf = s => `${s.artist} - ${s.title}`;
+async function lookup(song) {
+  const k = nameOf(song);
+  if (!found[k]) {
+    const t = await searchTrack(song);
+    if (!t) return null;
+    found[k] = { uri: t.uri, img: t.album.images.at(-1)?.url || '', big: t.album.images[0]?.url || '' };
+    store.set('found', JSON.stringify(Object.fromEntries(Object.entries(found).slice(-300))));
+  }
+  return found[k];
+}
 
 /* ---------- Reproductor y portadas ---------- */
 const STREAM = 'https://playerservices.streamtheworld.com/api/livestream-redirect/ASPEN.mp3';
-const covers = {};
 let current = '';
 
 function togglePlay() {
@@ -177,9 +208,9 @@ async function showNow(song) {
   const name = `${song.artist} - ${song.title}`;
   current = name;
   $('now').textContent = name;
-  let url = covers[name] || '';
+  let url = found[name]?.big || '';
   if (!url && store.get('refresh')) {
-    try { url = (await searchTrack(song))?.album.images[0]?.url || ''; covers[name] = url; } catch (e) {}
+    try { url = (await lookup(song))?.big || ''; } catch (e) {}
   }
   if (current === name) $('play').style.backgroundImage = url ? `url("${url}")` : '';
 }
@@ -194,13 +225,14 @@ function showCover() {
 /* ---------- Bot ---------- */
 let run = null;
 
-function timeWindow(from, to, now = new Date()) {
+function timeWindow(from, to, now = new Date(), days = []) {
   const at = (hhmm, days) => {
     const [h, m] = hhmm.split(':').map(Number);
     const d = new Date(now); d.setDate(d.getDate() + days); d.setHours(h, m, 0, 0); return d.getTime();
   };
   const cross = to <= from ? 1 : 0;
-  for (const day of [-1, 0, 1]) {
+  for (let day = -1; day <= 8; day++) {
+    if (days.length && !days.includes(new Date(at(from, day)).getDay())) continue;
     const start = at(from, day), end = at(to, day + cross);
     if (end > now.getTime()) return { start, end };
   }
@@ -217,11 +249,55 @@ async function playlistUris(id) {
   return uris;
 }
 
+/* ---------- Programas (hora de Buenos Aires) ---------- */
+function programOf(ms) {
+  const d = new Date(ms - 3 * 3600000), day = d.getUTCDay(), h = d.getUTCHours();
+  if ((day === 6 && h >= 23) || (day === 0 && h < 4)) return 'Aspen Club';
+  if (h < 1) {
+    if (day >= 2 && day <= 5) return 'Aspen Night';
+    if (day === 0 || day === 1) return 'Aspen Weekend';
+  }
+  if (day === 0 || day === 6) return h >= 7 ? 'Aspen Weekend' : 'Otros horarios';
+  if (h >= 6 && h < 10) return 'Aspen Express';
+  if (h >= 10 && h < 13) return 'Conexión Aspen';
+  if (h >= 13 && h < 19) return 'Mundo Aspen';
+  if (h >= 19 && h < 21) return 'Regreso Aspen';
+  if (day <= 4 && h >= 21) return 'Aspen Night';
+  if (day === 5 && h >= 23) return 'Aspen Mix';
+  return 'Otros horarios';
+}
+
+/* ---------- Agregar temas (de a uno, para no duplicar) ---------- */
+let cache = {}, queue = Promise.resolve();
+const inOrder = job => { const p = queue.then(job); queue = p.catch(() => {}); return p; };
+
+async function createPlaylist(name) {
+  const p = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false }) });
+  $('playlist').add(new Option(name, p.id));
+  return p.id;
+}
+
+const addSong = (song, target) => inOrder(async () => {
+  let id = target, where = '';
+  if (!id) {
+    const name = 'Radio - ' + programOf(song.time);
+    id = [...$('playlist').options].find(o => o.text === name)?.value || await createPlaylist(name);
+    where = ' → ' + name;
+  }
+  const hit = await lookup(song);
+  if (!hit) return log('No encontrada: ' + nameOf(song));
+  cache[id] ||= await playlistUris(id);
+  if (cache[id].has(hit.uri)) return log('Ya estaba: ' + nameOf(song) + where);
+  await api(`/playlists/${id}/items`, { method: 'POST', body: JSON.stringify({ uris: [hit.uri] }) });
+  cache[id].add(hit.uri);
+  log('Agregada: ' + nameOf(song) + where);
+});
+
 async function tick(me) {
   if (run !== me) return;
   try {
     if (Date.now() < me.start) {
-      status('Esperando hasta ' + new Date(me.start).toLocaleString('es-AR'));
+      status('Esperando hasta ' + new Date(me.start).toLocaleString('es-AR', { hour12: false }));
     } else {
       const r = await fetch(RADIO + '&_=' + Date.now());
       if (!r.ok) throw new Error('La radio respondió ' + r.status);
@@ -229,19 +305,17 @@ async function tick(me) {
       for (const s of songs) {
         if (run !== me) return;
         const key = s.time + s.title;
-        if (s.time < me.start || s.time > me.end || me.done.has(key)) continue;
-        const uri = await findTrack(s);
-        const name = `${s.artist} - ${s.title}`;
-        if (!uri) log('No encontrada: ' + name);
-        else if (me.uris.has(uri)) log('Ya estaba: ' + name);
-        else {
-          await api(`/playlists/${me.playlist}/items`, { method: 'POST', body: JSON.stringify({ uris: [uri] }) });
-          me.uris.add(uri); log('Agregada: ' + name);
-        }
+        if (s.time < me.start || s.time >= me.end || me.done.has(key)) continue;
+        await addSong(s, me.playlist);
         me.done.add(key);
       }
+      if (run !== me) return;
       status(`Radio: ${songs.length} temas leídos. Última consulta ${new Date().toLocaleTimeString('es-AR', { hour12: false })}`);
-      if (Date.now() > me.end) { stop(); return status('Horario terminado.'); }
+      if (Date.now() > me.end) {
+        if (!me.days.length) { stop(); return status('Horario terminado.'); }
+        Object.assign(me, timeWindow(me.from, me.to, new Date(), me.days));
+        cache = {};
+      }
     }
   } catch (e) {
     status('Error: ' + e.message + ' (reintento en 1 minuto)');
@@ -250,70 +324,125 @@ async function tick(me) {
 }
 
 /* ---------- Temas recientes ---------- */
+let latest = null, loadingCovers = false;
+
+function applyFilter() {
+  const q = $('filter').value.trim().toLowerCase();
+  for (const row of $('recent').children)
+    row.hidden = !!q && !row.textContent.toLowerCase().includes(q);
+}
+
+function songRow(s, checked) {
+  const row = document.createElement('div'), label = document.createElement('label');
+  const box = document.createElement('input'), plus = document.createElement('button');
+  row.className = 'song';
+  box.type = 'checkbox'; box.value = JSON.stringify(s); box.checked = checked.has(box.value);
+  const img = document.createElement(found[nameOf(s)]?.img ? 'img' : 'span');
+  if (img.tagName === 'IMG') { img.src = found[nameOf(s)].img; img.alt = ''; } else img.className = 'ph';
+  const hour = new Date(s.time).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  label.append(box, img, `${hour}  ${nameOf(s)}`);
+  plus.textContent = '+'; plus.setAttribute('aria-label', 'Agregar ' + nameOf(s));
+  plus.onclick = () => addList([s], plus);
+  row.append(label, plus);
+  return row;
+}
+
+function drawRecent(songs) {
+  const checked = new Set([...$('recent').querySelectorAll('input:checked')].map(c => c.value));
+  $('recent').replaceChildren(...(songs.length ? songs.map(s => songRow(s, checked)) : ['La radio no devolvió temas.']));
+  applyFilter();
+}
+
+async function loadCovers(songs) {
+  if (loadingCovers || !store.get('refresh')) return;
+  loadingCovers = true;
+  try {
+    let fresh = false;
+    for (const s of songs)
+      if (!found[nameOf(s)]) { if (await lookup(s)) fresh = true; await sleep(300); }
+    if (fresh) drawRecent(songs);
+  } catch (e) {}
+  loadingCovers = false;
+}
+
 async function loadRecent() {
   try {
     const r = await fetch(RADIO + '&_=' + Date.now());
     if (!r.ok) throw new Error('La radio respondió ' + r.status);
-    const checked = new Set([...$('recent').querySelectorAll('input:checked')].map(c => c.value));
     const songs = parseRadio(await r.text()).reverse();
-    showNow(songs[0]);
-    const rows = songs.map(s => {
-      const label = document.createElement('label'), box = document.createElement('input');
-      label.style.display = 'block';
-      box.type = 'checkbox'; box.value = JSON.stringify(s); box.checked = checked.has(box.value);
-      const hour = new Date(s.time).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
-      label.append(box, ` ${hour}  ${s.artist} - ${s.title}`);
-      return label;
-    });
-    $('recent').replaceChildren(...(rows.length ? rows : ['La radio no devolvió temas.']));
+    latest = songs[0];
+    showNow(latest);
+    drawRecent(songs);
+    loadCovers(songs);
   } catch (e) { $('recent').textContent = 'No se pudo leer la radio: ' + e.message; }
 }
 
-async function addSelected() {
-  const boxes = [...$('recent').querySelectorAll('input:checked')].reverse();
+async function addList(songs, button) {
   const id = $('playlist').value;
   if (!store.get('refresh')) return status('Primero conectá tu cuenta de Spotify.');
   if (!id) return status('Elegí una playlist.');
-  if (!boxes.length) return status('Marcá al menos un tema.');
-  $('addSel').disabled = true;
+  if (!songs.length) return status('Marcá al menos un tema.');
+  button.disabled = true;
   try {
-    const uris = run && run.playlist === id ? run.uris : await playlistUris(id);
-    for (const box of boxes) {
-      const s = JSON.parse(box.value), name = `${s.artist} - ${s.title}`;
-      const uri = await findTrack(s);
-      if (!uri) log('No encontrada: ' + name);
-      else if (uris.has(uri)) log('Ya estaba: ' + name);
-      else {
-        await api(`/playlists/${id}/items`, { method: 'POST', body: JSON.stringify({ uris: [uri] }) });
-        uris.add(uri); log('Agregada: ' + name);
-      }
-      box.checked = false;
-    }
+    if (!run) delete cache[id];
+    for (const s of songs) await addSong(s, id);
+    for (const box of $('recent').querySelectorAll('input:checked'))
+      if (songs.some(s => JSON.stringify(s) === box.value)) box.checked = false;
     status('Listo.');
   } catch (e) { status('Error: ' + e.message); }
-  $('addSel').disabled = false;
+  button.disabled = false;
 }
 
-async function start() {
+const addSelected = () => addList(
+  [...$('recent').querySelectorAll('input:checked')].reverse().map(b => JSON.parse(b.value)), $('addSel'));
+
+/* ---------- Preferencias ---------- */
+const selectedDays = () => [...$('days').querySelectorAll('input:checked')].map(c => Number(c.value));
+
+function savePrefs() {
+  store.set('prefs', JSON.stringify({ playlist: $('playlist').value, from: $('from').value,
+    to: $('to').value, days: selectedDays(), split: $('split').checked }));
+}
+
+function loadPrefs() {
+  const p = JSON.parse(store.get('prefs') || '{}');
+  $('from').value = p.from || ''; $('to').value = p.to || ''; $('split').checked = !!p.split;
+  for (const c of $('days').querySelectorAll('input')) c.checked = !!p.days?.includes(Number(c.value));
+  if ([...$('playlist').options].some(o => o.value === p.playlist)) $('playlist').value = p.playlist;
+  showCover();
+}
+
+const setRunning = on => {
+  for (const b of document.querySelectorAll('#start,[data-hours]')) b.disabled = on;
+  $('stop').disabled = !on;
+};
+
+async function start(hours) {
+  const quick = typeof hours === 'number';
   const from = $('from').value, to = $('to').value, name = $('newName').value.trim();
-  if (!from || !to) return status('Elegí el horario.');
-  if (!name && !$('playlist').value) return status('Elegí o creá una playlist.');
-  $('start').disabled = true;
+  const split = $('split').checked, days = quick ? [] : selectedDays();
+  if (!quick && (!from || !to)) return status('Elegí el horario.');
+  if (!split && !name && !$('playlist').value) return status('Elegí o creá una playlist.');
+  setRunning(true);
   try {
-    let id = $('playlist').value;
-    if (name) {
-      const p = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false }) });
-      id = p.id; $('playlist').add(new Option(name, id, true, true)); $('newName').value = ''; showCover();
+    if (!split && name) {
+      $('playlist').value = await createPlaylist(name);
+      $('newName').value = ''; showCover();
     }
-    run = { ...timeWindow(from, to), playlist: id, uris: await playlistUris(id), done: new Set() };
-    $('stop').disabled = false;
+    savePrefs();
+    const since = latest?.time || Date.now();
+    const when = quick
+      ? { start: since, end: hours ? Date.now() + hours * 3600000 : Infinity }
+      : timeWindow(from, to, new Date(), days);
+    cache = {};
+    run = { ...when, from, to, days, playlist: split ? null : $('playlist').value, done: new Set() };
     tick(run);
-  } catch (e) { $('start').disabled = false; status('Error: ' + e.message); }
+  } catch (e) { setRunning(false); status('Error: ' + e.message); }
 }
 
 function stop() {
   if (run) clearTimeout(run.timer);
-  run = null; $('start').disabled = false; $('stop').disabled = true;
+  run = null; setRunning(false);
 }
 
 async function showApp() {
@@ -330,6 +459,7 @@ async function showApp() {
     next = d.next;
   }
   $('setup').hidden = true; $('app').hidden = false;
+  loadPrefs();
 }
 
 async function init() {
@@ -340,10 +470,22 @@ async function init() {
   loadRecent();
   setInterval(loadRecent, 30000);
   $('play').onclick = togglePlay;
-  $('playlist').onchange = showCover;
+  $('playlist').onchange = () => { showCover(); savePrefs(); };
   for (const [ev, icon, label] of [['play','❚❚','Pausar'], ['pause','▶','Reproducir']])
-    $('audio').addEventListener(ev, () => { $('play').textContent = icon; $('play').setAttribute('aria-label', label); });
-  $('start').onclick = start;
+    $('audio').addEventListener(ev, () => { $('icon').textContent = icon; $('play').setAttribute('aria-label', label); });
+  $('start').onclick = () => start();
+  for (const b of document.querySelectorAll('[data-hours]')) b.onclick = () => start(Number(b.dataset.hours));
+  for (const [n, text] of [[1,'Lu'],[2,'Ma'],[3,'Mi'],[4,'Ju'],[5,'Vi'],[6,'Sá'],[0,'Do']]) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.value = n; label.append(box, text); $('days').append(label);
+  }
+  $('filter').oninput = applyFilter;
+  $('markAll').onclick = () => {
+    const boxes = [...$('recent').querySelectorAll('.song:not([hidden]) input')];
+    const on = boxes.some(b => !b.checked);
+    boxes.forEach(b => b.checked = on);
+  };
+  $('app').addEventListener('change', savePrefs);
   $('stop').onclick = () => { stop(); status('Detenido.'); };
   $('logout').onclick = () => { stop(); ['access','refresh','expires'].forEach(store.del); location.reload(); };
   const q = new URLSearchParams(location.search);
