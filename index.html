@@ -13,13 +13,29 @@ button{background:#bd1622;border:0;cursor:pointer;margin:4px 4px 4px 0}
 button:disabled{opacity:.4}
 code{word-break:break-all}
 li{margin:4px 0}
-[hidden]{display:none}
+[hidden]{display:none!important}
+#logo{display:block;width:220px;max-width:60%;margin:8px auto}
+h1{text-align:center;font-size:1.3rem}
+.note{text-align:center;font-size:.8rem;color:#aaa}
+.note a{color:#f77}
+#player{display:flex;align-items:center;gap:20px;background:#bd1622;border-radius:24px;padding:12px 18px;min-height:68px}
+#play{position:relative;flex:none;width:70px;height:70px;margin:0;padding:0;border-radius:12px;background:#0003 center/cover;color:#fff;font-size:28px;text-shadow:0 0 6px #000}
+#now{font-size:1.2rem;color:#fff;overflow-wrap:anywhere}
+.pick{display:flex;gap:12px;align-items:center}
+.pick select{flex:1;min-width:0}
+#cover{width:72px;height:72px;border-radius:8px;object-fit:cover}
 </style>
 </head>
 <body>
+<img id="logo" src="https://www.fmaspen.com/img/logo-aspen.png" alt="Aspen 102.3" onerror="this.hidden=true">
 <h1>Aspen 102.3 → Spotify</h1>
+<p class="note">Proyecto no oficial, hecho por un oyente. <a href="https://www.fmaspen.com/" target="_blank" rel="noopener">Sitio oficial de Aspen</a></p>
 
-<audio controls preload="none" style="width:100%" src="https://playerservices.streamtheworld.com/api/livestream-redirect/ASPEN.mp3"></audio>
+<div id="player">
+  <button id="play" aria-label="Reproducir">▶</button>
+  <span id="now">Radio en vivo</span>
+</div>
+<audio id="audio" preload="none"></audio>
 
 <section id="setup">
   <h2>1. Conectá tu cuenta (necesitás Premium)</h2>
@@ -34,7 +50,10 @@ li{margin:4px 0}
 
 <section id="app" hidden>
   <h2>2. Elegí playlist y horario</h2>
-  <select id="playlist"></select>
+  <div class="pick">
+    <img id="cover" alt="Portada de la playlist" hidden>
+    <select id="playlist" aria-label="Playlist"></select>
+  </div>
   <input type="text" id="newName" placeholder="O escribí un nombre para crear una nueva">
   <p>De <input type="time" id="from"> a <input type="time" id="to"> (hora de tu dispositivo)</p>
   <button id="start">Empezar</button>
@@ -129,15 +148,47 @@ const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase
   .replace(/\bthe\b/g, '').replace(/[^a-z0-9]/g, '');
 const overlap = (a, b) => a && b && (a.includes(b) || b.includes(a));
 
-async function findTrack(song) {
+async function searchTrack(song) {
   for (const q of [`track:${song.title} artist:${song.artist}`, `${song.artist} ${song.title}`]) {
     const d = await api('/search?' + new URLSearchParams({ q, type: 'track', limit: 10 }));
     const hit = d.tracks.items.find(t =>
       overlap(norm(t.name), norm(song.title)) &&
       t.artists.some(a => overlap(norm(a.name), norm(song.artist))));
-    if (hit) return hit.uri;
+    if (hit) return hit;
   }
   return null;
+}
+
+const findTrack = async song => (await searchTrack(song))?.uri || null;
+
+/* ---------- Reproductor y portadas ---------- */
+const STREAM = 'https://playerservices.streamtheworld.com/api/livestream-redirect/ASPEN.mp3';
+const covers = {};
+let current = '';
+
+function togglePlay() {
+  const a = $('audio');
+  if (a.paused) { a.src = STREAM; a.play().catch(() => status('No se pudo reproducir la radio.')); }
+  else { a.pause(); a.removeAttribute('src'); a.load(); }
+}
+
+async function showNow(song) {
+  if (!song) return;
+  const name = `${song.artist} - ${song.title}`;
+  current = name;
+  $('now').textContent = name;
+  let url = covers[name] || '';
+  if (!url && store.get('refresh')) {
+    try { url = (await searchTrack(song))?.album.images[0]?.url || ''; covers[name] = url; } catch (e) {}
+  }
+  if (current === name) $('play').style.backgroundImage = url ? `url("${url}")` : '';
+}
+
+const playlistCovers = {};
+function showCover() {
+  const url = playlistCovers[$('playlist').value];
+  $('cover').hidden = !url;
+  if (url) $('cover').src = url;
 }
 
 /* ---------- Bot ---------- */
@@ -189,7 +240,7 @@ async function tick(me) {
         }
         me.done.add(key);
       }
-      status(`Radio: ${songs.length} temas leídos. Última consulta ${new Date().toLocaleTimeString('es-AR')}`);
+      status(`Radio: ${songs.length} temas leídos. Última consulta ${new Date().toLocaleTimeString('es-AR', { hour12: false })}`);
       if (Date.now() > me.end) { stop(); return status('Horario terminado.'); }
     }
   } catch (e) {
@@ -204,7 +255,9 @@ async function loadRecent() {
     const r = await fetch(RADIO + '&_=' + Date.now());
     if (!r.ok) throw new Error('La radio respondió ' + r.status);
     const checked = new Set([...$('recent').querySelectorAll('input:checked')].map(c => c.value));
-    const rows = parseRadio(await r.text()).reverse().map(s => {
+    const songs = parseRadio(await r.text()).reverse();
+    showNow(songs[0]);
+    const rows = songs.map(s => {
       const label = document.createElement('label'), box = document.createElement('input');
       label.style.display = 'block';
       box.type = 'checkbox'; box.value = JSON.stringify(s); box.checked = checked.has(box.value);
@@ -250,7 +303,7 @@ async function start() {
     let id = $('playlist').value;
     if (name) {
       const p = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false }) });
-      id = p.id; $('playlist').add(new Option(name, id, true, true)); $('newName').value = '';
+      id = p.id; $('playlist').add(new Option(name, id, true, true)); $('newName').value = ''; showCover();
     }
     run = { ...timeWindow(from, to), playlist: id, uris: await playlistUris(id), done: new Set() };
     $('stop').disabled = false;
@@ -270,7 +323,10 @@ async function showApp() {
   while (next) {
     const d = await api(next);
     for (const p of d.items)
-      if (p && (p.owner.id === me.id || p.collaborative)) $('playlist').add(new Option(p.name, p.id));
+      if (p && (p.owner.id === me.id || p.collaborative)) {
+        playlistCovers[p.id] = p.images?.[0]?.url;
+        $('playlist').add(new Option(p.name, p.id));
+      }
     next = d.next;
   }
   $('setup').hidden = true; $('app').hidden = false;
@@ -282,7 +338,11 @@ async function init() {
   $('login').onclick = login;
   $('addSel').onclick = addSelected;
   loadRecent();
-  setInterval(loadRecent, 60000);
+  setInterval(loadRecent, 30000);
+  $('play').onclick = togglePlay;
+  $('playlist').onchange = showCover;
+  for (const [ev, icon, label] of [['play','❚❚','Pausar'], ['pause','▶','Reproducir']])
+    $('audio').addEventListener(ev, () => { $('play').textContent = icon; $('play').setAttribute('aria-label', label); });
   $('start').onclick = start;
   $('stop').onclick = () => { stop(); status('Detenido.'); };
   $('logout').onclick = () => { stop(); ['access','refresh','expires'].forEach(store.del); location.reload(); };
@@ -294,7 +354,7 @@ async function init() {
       await token({ grant_type: 'authorization_code', code: q.get('code'),
         redirect_uri: REDIRECT, code_verifier: store.get('verifier') });
     }
-    if (store.get('refresh')) await showApp();
+    if (store.get('refresh')) { await showApp(); loadRecent(); }
   } catch (e) { status('Error: ' + e.message); }
 }
 init();
