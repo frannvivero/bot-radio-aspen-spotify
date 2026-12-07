@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playlist de un oyente de Aspen (no oficial)</title>
+<style>
+body{font-family:system-ui,Arial,sans-serif;background:#171717;color:#eee;max-width:560px;margin:auto;padding:16px;text-align:center}
+a{color:#f77}
+.badge{border:1px solid #666;border-radius:8px;padding:8px;font-size:.9rem}
+#logo{width:200px;max-width:60%;margin:12px auto;display:block}
+#player{display:flex;align-items:center;gap:18px;background:#bd1622;border-radius:24px;padding:12px 18px;text-align:left}
+#play{flex:none;width:64px;height:64px;border-radius:50%;border:0;background:#0007;color:#fff;font-size:24px;cursor:pointer}
+#now{font-size:1.15rem;overflow-wrap:anywhere}
+.btn{display:inline-block;background:#1db954;color:#000;font-weight:bold;text-decoration:none;border-radius:30px;padding:12px 24px;margin:8px}
+iframe{border:0;width:100%;height:380px;border-radius:12px}
+ul{list-style:none;padding:0;text-align:left}
+li{padding:8px 0;border-bottom:1px solid #333}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<p class="badge"><b>Página no oficial</b>, hecha por un oyente. No pertenece a la radio.
+<a href="https://www.fmaspen.com/" target="_blank" rel="noopener">Sitio oficial de Aspen</a></p>
+<img id="logo" src="https://www.fmaspen.com/img/logo-aspen.png" alt="Aspen 102.3" onerror="this.hidden=true">
+
+<div id="player">
+  <button id="play" aria-label="Reproducir">▶</button>
+  <span id="now">Radio en vivo</span>
+</div>
+<audio id="audio" preload="none"></audio>
+
+<div id="list" hidden>
+  <h2>La playlist</h2>
+  <a class="btn" id="open" target="_blank" rel="noopener">Abrir y guardar en Spotify</a>
+  <iframe id="embed" title="Vista previa de la playlist" loading="lazy" allow="encrypted-media"></iframe>
+</div>
+
+<h2>Últimos temas que sonaron en la radio</h2>
+<ul id="recent"><li>Cargando...</li></ul>
+
+<script>
+// Pegá acá el enlace de tu playlist, entre las comillas
+const PLAYLIST = 'https://open.spotify.com/playlist/24unnNpZkzklyvaT697b7r';
+
+const RADIO = 'https://np.tritondigital.com/public/nowplaying?mountName=ASPEN&eventType=track&numberToFetch=30';
+const STREAM = 'https://playerservices.streamtheworld.com/api/livestream-redirect/ASPEN.mp3';
+const $ = id => document.getElementById(id);
+
+const id = PLAYLIST.match(/playlist[\/:]([A-Za-z0-9]+)/)?.[1];
+if (id) {
+  $('open').href = 'https://open.spotify.com/playlist/' + id;
+  $('embed').src = 'https://open.spotify.com/embed/playlist/' + id;
+  $('list').hidden = false;
+}
+
+async function load() {
+  try {
+    const r = await fetch(RADIO + '&_=' + Date.now());
+    if (!r.ok) throw new Error();
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/xml');
+    const songs = [...doc.getElementsByTagName('nowplaying-info')].map(n => {
+      const p = {};
+      for (const e of n.getElementsByTagName('property')) p[e.getAttribute('name')] = e.textContent.trim();
+      return { title: p.cue_title, artist: p.track_artist_name, time: Number(p.cue_time_start) };
+    }).filter(s => s.title && s.artist && s.time).sort((a, b) => b.time - a.time)
+      .filter((s, i, all) => !i || s.title !== all[i-1].title || s.artist !== all[i-1].artist);
+    if (!songs.length) throw new Error();
+    $('now').textContent = `${songs[0].artist} - ${songs[0].title}`;
+    $('recent').replaceChildren(...songs.slice(0, 15).map(s => {
+      const li = document.createElement('li');
+      const hour = new Date(s.time).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+      li.textContent = `${hour}  ${s.artist} - ${s.title}`;
+      return li;
+    }));
+  } catch (e) { $('recent').textContent = 'No se pudo leer la radio.'; }
+}
+
+$('play').onclick = () => {
+  const a = $('audio');
+  if (a.paused) { a.src = STREAM; a.play().catch(() => {}); }
+  else { a.pause(); a.removeAttribute('src'); a.load(); }
+};
+$('audio').onplay = () => $('play').textContent = '❚❚';
+$('audio').onpause = () => $('play').textContent = '▶';
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
