@@ -133,15 +133,23 @@ def playlist_uris(pid):
 def main():
     playlist = os.environ.get("PLAYLIST", "").strip()
     hours = os.environ.get("HORARIO", "").strip()
-    if not playlist or not hours:
-        sys.exit("Faltan las variables PLAYLIST y HORARIO.")
+    if hours.lower() == "no":
+        hours = ""
+    since, until = (int(os.environ.get(k) or 0) for k in ("DESDE", "HASTA"))
+    if not playlist:
+        sys.exit("Falta la variable PLAYLIST.")
+    now = time.time()
+    if not hours and now > until + LOOKBACK:
+        print("No hay nada programado.")
+        return
     xml = http(f"{RADIO}&_={int(time.time())}")
     songs = parse_radio(xml)
     if not songs:
         sys.exit("La radio no devolvió temas.")
-    now = time.time()
+    days = os.environ.get("DIAS", "")
+    days = "" if days.lower() == "todos" else days
     todo = [s for s in songs if now - s["time"] <= LOOKBACK
-            and in_schedule(s["time"], hours, os.environ.get("DIAS", ""))]
+            and (since <= s["time"] < until or (hours and in_schedule(s["time"], hours, days)))]
     print(f"Radio: {len(songs)} temas. En tu horario (últimas 2 h): {len(todo)}")
     if not todo:
         return

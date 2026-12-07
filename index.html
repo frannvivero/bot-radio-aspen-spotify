@@ -73,7 +73,21 @@ label.row{flex-wrap:nowrap}
   <button id="start">Empezar</button>
   <button id="stop" disabled>Parar</button>
   <button id="logout">Desconectar</button>
-  <p>Dejá esta pestaña abierta y el equipo sin suspender.</p>
+  <p>Lo de arriba necesita esta pestaña abierta y el equipo sin suspender.</p>
+
+  <hr>
+  <h2>Con la PC apagada (GitHub)</h2>
+  <p>Usa la playlist elegida arriba, o una por programa si está marcado.</p>
+  <input type="password" id="ghToken" placeholder="Token de GitHub" aria-label="Token de GitHub" autocomplete="off">
+  <div class="row">Próximas:
+    <button data-gh="1">1 hora</button><button data-gh="2">2 horas</button>
+    <input type="number" id="ghHours" min="0.5" max="24" step="0.5" value="3" aria-label="Cantidad de horas" style="width:5em">
+    <button id="ghCustom">horas</button>
+  </div>
+  <p>Horario fijo (hora argentina), de <input type="time" id="ghFrom" aria-label="Desde"> a <input type="time" id="ghTo" aria-label="Hasta"></p>
+  <div class="row" id="ghDays">Días (ninguno = todos):</div>
+  <div class="row"><button id="ghSave">Guardar horario fijo</button><button id="ghClear">Quitar horario fijo</button><button id="ghOff">Apagar todo</button></div>
+  <p id="ghMsg" role="status"></p>
 </section>
 
 <p id="status" role="status"></p>
@@ -445,6 +459,77 @@ function stop() {
   run = null; setRunning(false);
 }
 
+/* ---------- Control del bot de GitHub ---------- */
+const REPO = location.hostname.split('.')[0] + '/' + location.pathname.split('/')[1];
+const ghSay = t => $('ghMsg').textContent = t;
+
+async function gh(method, path, body) {
+  const r = await fetch(`https://api.github.com/repos/${REPO}/actions/${path}`, {
+    method, body: body && JSON.stringify(body),
+    headers: { Authorization: 'Bearer ' + $('ghToken').value.trim(), Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw Object.assign(new Error('GitHub respondió ' + r.status), { code: r.status });
+}
+
+async function setVar(name, value) {
+  try { await gh('PATCH', 'variables/' + name, { name, value: String(value) }); }
+  catch (e) {
+    if (e.code !== 404) throw e;
+    await gh('POST', 'variables', { name, value: String(value) });
+  }
+}
+
+async function ghDo(job) {
+  if (!$('ghToken').value.trim()) return ghSay('Pegá tu token de GitHub.');
+  ghSay('Guardando...');
+  try { const done = await job(); store.set('gh', $('ghToken').value.trim()); ghSay(done); }
+  catch (e) { ghSay('Error: ' + e.message + '. Revisá el token y sus permisos.'); }
+}
+
+async function ghActivate() {
+  const target = $('split').checked ? 'programas' : $('playlist').value;
+  if (!target) throw new Error('Elegí una playlist arriba');
+  await setVar('PLAYLIST', target);
+  await gh('PUT', 'workflows/radio.yml/enable');
+}
+
+const ghNext = hours => ghDo(async () => {
+  if (!(hours > 0 && hours <= 24)) throw new Error('Poné entre 0.5 y 24 horas');
+  const since = Math.floor((latest?.time || Date.now()) / 1000);
+  const until = Math.floor(Date.now() / 1000 + hours * 3600);
+  await ghActivate();
+  await setVar('DESDE', since);
+  await setVar('HASTA', until);
+  await gh('POST', 'workflows/radio.yml/dispatches', { ref: 'main' });
+  const end = new Date(until * 1000).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `Listo: agrega hasta las ${end}. Ya podés cerrar la página.`;
+});
+
+function setupGithub() {
+  $('ghToken').value = store.get('gh') || '';
+  for (const [n, text] of [['lu','Lu'],['ma','Ma'],['mi','Mi'],['ju','Ju'],['vi','Vi'],['sa','Sá'],['do','Do']]) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.value = n; label.append(box, text); $('ghDays').append(label);
+  }
+  for (const b of document.querySelectorAll('[data-gh]')) b.onclick = () => ghNext(Number(b.dataset.gh));
+  $('ghCustom').onclick = () => ghNext(Number($('ghHours').value));
+  $('ghSave').onclick = () => ghDo(async () => {
+    const from = $('ghFrom').value, to = $('ghTo').value;
+    if (!from || !to) throw new Error('Completá el horario');
+    const days = [...$('ghDays').querySelectorAll('input:checked')].map(c => c.value).join(',');
+    await ghActivate();
+    await setVar('HORARIO', `${from}-${to}`);
+    await setVar('DIAS', days || 'todos');
+    return `Horario fijo guardado: ${from} a ${to}, ${days || 'todos los días'}.`;
+  });
+  $('ghClear').onclick = () => ghDo(async () => { await setVar('HORARIO', 'no'); return 'Horario fijo quitado.'; });
+  $('ghOff').onclick = () => ghDo(async () => {
+    await setVar('HORARIO', 'no');
+    await setVar('HASTA', 0);
+    await gh('PUT', 'workflows/radio.yml/disable');
+    return 'Bot de GitHub apagado.';
+  });
+}
+
 async function showApp() {
   const me = await api('/me');
   let next = '/me/playlists?limit=50';
@@ -480,6 +565,7 @@ async function init() {
     box.type = 'checkbox'; box.value = n; label.append(box, text); $('days').append(label);
   }
   $('filter').oninput = applyFilter;
+  setupGithub();
   $('markAll').onclick = () => {
     const boxes = [...$('recent').querySelectorAll('.song:not([hidden]) input')];
     const on = boxes.some(b => !b.checked);
