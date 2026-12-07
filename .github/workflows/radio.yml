@@ -21,3 +21,5 @@ jobs:
           PLAYLIST: ${{ vars.PLAYLIST }}
           HORARIO: ${{ vars.HORARIO }}
           DIAS: ${{ vars.DIAS }}
+          DESDE: ${{ vars.DESDE }}
+          HASTA: ${{ vars.HASTA }}
