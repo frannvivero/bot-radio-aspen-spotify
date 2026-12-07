@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conectar bot de radio</title>
+<style>
+body{font-family:system-ui,Arial,sans-serif;background:#171717;color:#eee;max-width:520px;margin:auto;padding:16px}
+input,textarea,button{font:inherit;width:100%;box-sizing:border-box;margin:6px 0;padding:8px;border-radius:8px;border:1px solid #555;background:#111;color:#eee}
+button{background:#bd1622;border:0}
+code{word-break:break-all}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>Conectar el bot automático</h1>
+<p>Usá esta página solo para tu propia cuenta. En tu app de Spotify agregá esta Redirect URI: <code id="redir"></code></p>
+<div id="step1">
+  <input id="cid" placeholder="Client ID" aria-label="Client ID">
+  <button id="go">1. Autorizar en Spotify</button>
+</div>
+<div id="step2" hidden>
+  <p>El Client Secret se envía solo a Spotify y no se guarda.</p>
+  <input id="secret" type="password" placeholder="Client Secret" aria-label="Client Secret">
+  <button id="get">2. Obtener el código para GitHub</button>
+</div>
+<div id="step3" hidden>
+  <p>Copiá esto en el secret <b>SPOTIFY_REFRESH_TOKEN</b>. Es como una contraseña: no lo compartas.</p>
+  <textarea id="out" rows="6" readonly aria-label="Refresh token"></textarea>
+</div>
+<p id="msg" role="status"></p>
+<script>
+const $ = id => document.getElementById(id);
+const REDIRECT = location.origin + location.pathname;
+const q = new URLSearchParams(location.search);
+$('redir').textContent = REDIRECT;
+$('cid').value = sessionStorage.getItem('bot_cid') || '';
+$('go').onclick = () => {
+  const cid = $('cid').value.trim();
+  if (!cid) return $('msg').textContent = 'Falta el Client ID.';
+  const state = String(crypto.getRandomValues(new Uint32Array(2)).join('-'));
+  sessionStorage.setItem('bot_cid', cid); sessionStorage.setItem('bot_state', state);
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: cid, response_type: 'code', redirect_uri: REDIRECT, state,
+    scope: 'playlist-read-private playlist-modify-private playlist-modify-public' });
+};
+if (q.has('code') && q.get('state') === sessionStorage.getItem('bot_state')) {
+  history.replaceState(null, '', REDIRECT);
+  $('step1').hidden = true; $('step2').hidden = false;
+} else if (q.has('code') || q.has('error')) $('msg').textContent = 'No se pudo autorizar. Probá de nuevo.';
+$('get').onclick = async () => {
+  try {
+    const r = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + btoa(sessionStorage.getItem('bot_cid') + ':' + $('secret').value.trim()) },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error_description || d.error);
+    $('out').value = d.refresh_token; $('secret').value = '';
+    $('step2').hidden = true; $('step3').hidden = false; $('msg').textContent = '';
+  } catch (e) { $('msg').textContent = 'Error: ' + e.message + '. Si el código venció, volvé a cargar la página.'; }
+};
+</script>
+</body>
+</html>
