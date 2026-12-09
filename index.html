@@ -146,15 +146,22 @@ async function token(params) {
   if (d.refresh_token) store.set('refresh', d.refresh_token);
 }
 
+let pausedUntil = 0;
+const minutes = ms => Math.max(1, Math.ceil(ms / 60000));
+
 async function api(path, options = {}, retry = true) {
+  if (Date.now() < pausedUntil)
+    throw new Error(`Spotify pidió esperar. Se reintenta en ${minutes(pausedUntil - Date.now())} min`);
   if (Date.now() > Number(store.get('expires')))
     await token({ grant_type: 'refresh_token', refresh_token: store.get('refresh') });
   const url = path.startsWith('http') ? path : 'https://api.spotify.com/v1' + path;
   const r = await fetch(url, { ...options, headers: {
     Authorization: 'Bearer ' + store.get('access'), 'Content-Type': 'application/json' } });
   if (r.status === 429 && retry) {
-    const wait = Number(r.headers.get('Retry-After') || 10);
+    const wait = Number(r.headers.get('Retry-After') || 30);
+    pausedUntil = Date.now() + wait * 1000;
     if (wait <= 60) { await sleep(wait * 1000); return api(path, options, false); }
+    throw new Error(`Spotify pidió esperar ${minutes(wait * 1000)} min por exceso de pedidos`);
   }
   if (!r.ok) throw new Error('Spotify respondió ' + r.status + ' ' + (await r.text()).slice(0, 200));
   return r.json();
@@ -196,11 +203,13 @@ async function searchTrack(song) {
 /* Guarda las búsquedas para no repetirlas */
 const found = JSON.parse(store.get('found') || '{}');
 const nameOf = s => `${s.artist} - ${s.title}`;
+const missed = new Map(); // no encontrados: se vuelve a probar a los 30 min
 async function lookup(song) {
   const k = nameOf(song);
   if (!found[k]) {
+    if (Date.now() - (missed.get(k) || 0) < 1800000) return null;
     const t = await searchTrack(song);
-    if (!t) return null;
+    if (!t) { missed.set(k, Date.now()); return null; }
     found[k] = { uri: t.uri, img: t.album.images.at(-1)?.url || '', big: t.album.images[0]?.url || '' };
     store.set('found', JSON.stringify(Object.fromEntries(Object.entries(found).slice(-300))));
   }
@@ -368,12 +377,15 @@ function drawRecent(songs) {
 }
 
 async function loadCovers(songs) {
-  if (loadingCovers || !store.get('refresh')) return;
+  if (loadingCovers || run || Date.now() < pausedUntil || !store.get('refresh')) return;
   loadingCovers = true;
   try {
-    let fresh = false;
-    for (const s of songs)
-      if (!found[nameOf(s)]) { if (await lookup(s)) fresh = true; await sleep(300); }
+    let fresh = false, left = 4; // pocas por vez, para no saturar a Spotify
+    for (const s of songs) {
+      if (found[nameOf(s)] || missed.has(nameOf(s)) || left-- <= 0) continue;
+      if (await lookup(s)) fresh = true;
+      await sleep(1000);
+    }
     if (fresh) drawRecent(songs);
   } catch (e) {}
   loadingCovers = false;
